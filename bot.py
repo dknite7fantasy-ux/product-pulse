@@ -14,7 +14,7 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk import WebClient
 
 import config
-from src.ask import answer_question
+from src.ask import _get_system_prompt, answer_question
 
 if not (config.has_slack_bot() and config.has_bigquery() and config.has_anthropic()):
     raise SystemExit(
@@ -63,5 +63,6 @@ def handle_mention(event, client):
 
 
 if __name__ == "__main__":
+    _get_system_prompt()  # discover tables now so dataset problems show up at startup
     print("Product Pulse bot is running. @mention it in Slack. Ctrl+C to stop.")
     SocketModeHandler(app, config.SLACK_APP_TOKEN).start()

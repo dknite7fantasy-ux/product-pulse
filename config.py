@@ -22,6 +22,12 @@ def _get(name, default=""):
 # --- BigQuery ---
 GCP_PROJECT_ID = _get("GCP_PROJECT_ID")
 GCP_SA_JSON = _get("GCP_SA_JSON")
+# Datasets the Slack bot may see and query, comma-separated "project.dataset".
+BQ_DATASETS = [
+    d.strip()
+    for d in (_get("BQ_DATASETS") or "bigquery-public-data.thelook_ecommerce").split(",")
+    if d.strip()
+]
 
 # --- Claude ---
 ANTHROPIC_API_KEY = _get("ANTHROPIC_API_KEY")

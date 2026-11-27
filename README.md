@@ -58,6 +58,15 @@ query) to answer.
 python bot.py    # leave running; Ctrl+C to stop
 ```
 
+**Which data it can see:** `BQ_DATASETS` in `.env` (comma-separated
+`project.dataset`). At startup the bot reads every table and column in those
+datasets (`src/catalog.py`), so adding data means adding a dataset to the list
+and restarting. You can also ask "which tables have a ___ field?", which uses
+the `search_fields` tool. Queries outside the listed datasets are refused. For
+datasets in your own project, give the service account the **BigQuery Data
+Viewer** role. To explain business rules the column names can't, add a line to
+`DATASET_NOTES` in `src/ask.py`.
+
 For common requests the bot uses fixed, tested reports in `src/reports.py`
 instead of writing SQL. Today that's `find_customers` (search by name) and
 `customer_profile` (one customer's history: "what's the info on client Jamie

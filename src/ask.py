@@ -1,44 +1,67 @@
 """Answer free-form questions by letting Claude write and run its own SQL.
 
-This is a tool-use loop: we give Claude a `run_sql` tool, Claude decides what
-query to run, we run it in BigQuery and hand back the rows, and repeat until
-Claude has enough to answer.
+This is a tool-use loop: we give Claude tools (run_sql, search_fields and the
+fixed reports), Claude decides which to call, we run them and hand back the
+results, and repeat until Claude has enough to answer.
+
+The list of tables comes from src/catalog.py, which reads whatever datasets are
+in BQ_DATASETS, so the bot isn't tied to one dataset.
 """
 import json
 import re
 from datetime import date
 
+import config
+from src import catalog
 from src.bigquery_client import run_query
 from src.claude import call_claude, text_of
 from src.reports import REPORT_TOOLS
 
-MAX_TOOL_ROUNDS = 6
+MAX_TOOL_ROUNDS = 8
 MAX_ROWS_RETURNED = 200
 
-SCHEMA = """Dataset: `bigquery-public-data.thelook_ecommerce` (a fictional online clothing store; new rows are added daily, so the current month is partial).
-- orders(order_id, user_id, status, gender, created_at, returned_at, shipped_at, delivered_at, num_of_item)
-- order_items(id, order_id, user_id, product_id, inventory_item_id, status, created_at, shipped_at, delivered_at, returned_at, sale_price)
-- products(id, cost, category, name, brand, retail_price, department, sku, distribution_center_id)
-- users(id, first_name, last_name, email, age, gender, state, street_address, postal_code, city, country, latitude, longitude, traffic_source, created_at)
-- events(id, user_id, sequence_number, session_id, created_at, ip_address, city, state, postal_code, browser, traffic_source, uri, event_type)
-  event_type values: home, department, product, cart, purchase, cancel
-- inventory_items(id, product_id, created_at, sold_at, cost, product_category, product_name, product_brand, product_retail_price, product_department, product_sku, product_distribution_center_id)
-- distribution_centers(id, name, latitude, longitude)
-status values (orders & order_items): Processing, Shipped, Complete, Cancelled, Returned
-Revenue convention: SUM(order_items.sale_price) excluding Cancelled and Returned items."""
+# Business meaning the catalog can't discover from column names. Add a note
+# here when you add a dataset whose columns need explaining.
+DATASET_NOTES = {
+    "bigquery-public-data.thelook_ecommerce": (
+        "A fictional online clothing store; new rows are added daily, so the current month is partial. "
+        "events.event_type values: home, department, product, cart, purchase, cancel. "
+        "orders/order_items status values: Processing, Shipped, Complete, Cancelled, Returned. "
+        "Revenue convention: SUM(order_items.sale_price) excluding Cancelled and Returned items."
+    ),
+}
 
-SYSTEM_PROMPT = f"""You are Product Pulse, a product analyst bot answering questions in Slack.
+SYSTEM_PROMPT_TEMPLATE = """You are Product Pulse, a product analyst bot answering questions in Slack.
 
-{SCHEMA}
+Tables you can query (BigQuery; always write table names fully-qualified in backticks):
+{catalog}
+
+Dataset notes:
+{notes}
 
 How to work:
 - If the conversation already contains the numbers needed, you may answer from them directly.
-- Questions about a specific customer/client: use find_customers (by name) then customer_profile (by id). If several customers match a name, list them briefly and ask which one. A customer id given directly can go straight to customer_profile.
-- Otherwise call run_sql (BigQuery Standard SQL, fully-qualified table names). Aggregate in SQL; don't pull raw rows.
-- For projections (e.g. annualized rates), state the method and assumptions in one line, and prefer full months over the partial current month.
+- If you're not sure which table holds a field (or the user asks where a field lives), call search_fields first.
+- Questions about a specific thelook customer/client: use find_customers (by name) then customer_profile (by id). If several customers match a name, list them briefly and ask which one. A customer id given directly can go straight to customer_profile.
+- Otherwise call run_sql (BigQuery Standard SQL). Aggregate in SQL; don't pull raw rows.
+- For projections (e.g. annualized rates), state the method and assumptions in one line, and prefer full months over a partial current month.
 - Customer names, city/state and purchase history may be shown. Never show emails, street addresses, postal codes, coordinates or IP addresses.
 
-Reply format (Slack): a direct answer first, then up to 4 short bullets using "•". Use *single asterisks* for bold. No headings, no tables, under 150 words (a customer profile may use up to 8 bullets)."""
+Reply format (Slack): a direct answer first, then up to 4 short bullets using "•". Use *single asterisks* for bold. No headings, no tables, under 150 words (a customer profile or field search may use up to 8 bullets)."""
+
+_system_prompt = None
+
+
+def _get_system_prompt():
+    """Build the prompt once, from the live catalog (runs at the first question)."""
+    global _system_prompt
+    if _system_prompt is None:
+        notes = "\n".join(
+            f"- {ds}: {DATASET_NOTES[ds]}" for ds in config.BQ_DATASETS if ds in DATASET_NOTES
+        ) or "- (none)"
+        _system_prompt = SYSTEM_PROMPT_TEMPLATE.format(catalog=catalog.schema_overview(), notes=notes)
+    return _system_prompt
+
 
 # Columns run_sql may not select. The fixed reports already leave these out.
 BLOCKED_COLUMNS = re.compile(r"(?i)\b(email|street_address|ip_address|latitude|longitude|user_geom)\b")
@@ -47,7 +70,8 @@ RUN_SQL_TOOL = {
     "name": "run_sql",
     "description": (
         "Run one read-only BigQuery Standard SQL query (SELECT or WITH only) against the "
-        "thelook_ecommerce dataset. Returns up to 200 rows as JSON, or an error message."
+        "allowed datasets. Write every table as `project.dataset.table` in backticks. "
+        "Returns up to 200 rows as JSON, or an error message."
     ),
     "input_schema": {
         "type": "object",
@@ -60,14 +84,52 @@ RUN_SQL_TOOL = {
     "strict": True,
 }
 
+SEARCH_FIELDS_TOOL = {
+    "name": "search_fields",
+    "description": (
+        "Search every table in the allowed datasets for columns (or tables) whose name "
+        "contains a term, e.g. 'revenue', 'traffic', 'date'. Returns table, column and type."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {"term": {"type": "string", "description": "Part of a column or table name."}},
+        "required": ["term"],
+        "additionalProperties": False,
+    },
+    "strict": True,
+}
+
+
+def _outside_allowed_datasets(sql):
+    """Return any backticked `project.dataset...` reference not in BQ_DATASETS."""
+    bad = []
+    for ref in re.findall(r"`([^`]+)`", sql):
+        parts = ref.split(".")
+        if len(parts) >= 3:
+            dataset = f"{parts[0]}.{parts[1]}"
+        elif len(parts) == 2:  # dataset.table defaults to your own project
+            dataset = f"{config.GCP_PROJECT_ID}.{parts[0]}"
+        else:
+            continue  # a column or CTE name
+        if dataset not in config.BQ_DATASETS:
+            bad.append(ref)
+    return bad
+
 
 def _run_sql_safely(sql):
-    """Run Claude's SQL with guardrails; return a JSON string for the tool result."""
+    """Run Claude's SQL with guardrails; return a JSON string for the tool result.
+
+    These checks keep the bot on-task. The real security boundary is the service
+    account, which can only read what you've granted it in Google Cloud.
+    """
     cleaned = sql.strip().rstrip(";")
     if not re.match(r"(?is)^\s*(select|with)\b", cleaned) or ";" in cleaned:
         return json.dumps({"error": "Only a single SELECT or WITH query is allowed."}), True
     if BLOCKED_COLUMNS.search(cleaned):
         return json.dumps({"error": "Personal contact/location columns are not allowed."}), True
+    outside = _outside_allowed_datasets(cleaned)
+    if outside:
+        return json.dumps({"error": f"Not an allowed dataset: {outside}. Allowed: {config.BQ_DATASETS}"}), True
     try:
         rows = run_query(cleaned, max_gb=5)
     except Exception as e:  # BigQuery syntax errors etc. go back to Claude to fix
@@ -81,6 +143,9 @@ def _run_tool(name, tool_input):
     if name == "run_sql":
         print(f"[ask] running SQL:\n{tool_input.get('sql', '')}\n")
         return _run_sql_safely(tool_input.get("sql", ""))
+    if name == "search_fields":
+        print(f"[ask] searching fields for {tool_input.get('term')!r}")
+        return json.dumps(catalog.search_fields(tool_input.get("term", ""))), False
     if name in REPORT_TOOLS:
         print(f"[ask] running report {name}({tool_input})")
         try:
@@ -97,10 +162,10 @@ def answer_question(question, context=""):
         prompt += f"Earlier messages in this conversation:\n<context>\n{context}\n</context>\n\n"
     prompt += f"Question: {question}"
     messages = [{"role": "user", "content": prompt}]
-    tools = [RUN_SQL_TOOL] + [r["definition"] for r in REPORT_TOOLS.values()]
+    tools = [RUN_SQL_TOOL, SEARCH_FIELDS_TOOL] + [r["definition"] for r in REPORT_TOOLS.values()]
 
     for _ in range(MAX_TOOL_ROUNDS):
-        body = call_claude(SYSTEM_PROMPT, messages, tools=tools, effort="medium", max_tokens=8000)
+        body = call_claude(_get_system_prompt(), messages, tools=tools, effort="medium", max_tokens=8000)
         # Send Claude's full reply back unchanged (including any thinking blocks).
         messages.append({"role": "assistant", "content": body["content"]})
 
