@@ -3,12 +3,26 @@ from google.cloud import bigquery
 
 import config
 
+_client = None
 
-def run_query(sql):
-    """Run `sql` and return a list of dicts, e.g. [{"month": date, "orders": 123}, ...]."""
-    client = bigquery.Client.from_service_account_json(
-        config.service_account_key_path(),
-        project=config.GCP_PROJECT_ID,  # the project billed for the query (sandbox = free)
-    )
-    result = client.query(sql).result()  # .result() waits for the job to finish
+
+def _get_client():
+    global _client
+    if _client is None:
+        _client = bigquery.Client.from_service_account_json(
+            config.service_account_key_path(),
+            project=config.GCP_PROJECT_ID,  # the project billed for the query (sandbox = free)
+        )
+    return _client
+
+
+def run_query(sql, max_gb=None):
+    """Run `sql` and return a list of dicts, e.g. [{"month": date, "orders": 123}, ...].
+
+    `max_gb` caps how much data the query may scan; BigQuery refuses anything bigger.
+    """
+    job_config = bigquery.QueryJobConfig()
+    if max_gb:
+        job_config.maximum_bytes_billed = int(max_gb * 1024**3)
+    result = _get_client().query(sql, job_config=job_config).result()  # waits for the job
     return [dict(row.items()) for row in result]

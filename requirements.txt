@@ -1,3 +1,5 @@
 google-cloud-bigquery>=3.25
 requests>=2.32
 python-dotenv>=1.0
+slack-bolt>=1.21
+certifi

@@ -42,6 +42,26 @@ python3 -c "import json,sys; print(json.dumps(json.load(open(sys.argv[1]))))" ~/
 
 Paste the output as `GCP_SA_JSON='...'` (single quotes), then delete the downloaded file.
 
+## Adding a metric
+
+Drop a new `.sql` file in `queries/`. Every file there runs each week (in filename
+order) and goes into the same Claude summary. No Python changes needed.
+
+## Slack Q&A bot
+
+`bot.py` lets you @mention Product Pulse in Slack and ask follow-up questions
+("for the above, what's the annualized revenue run rate?"). It reads the thread for
+context, and Claude writes and runs its own read-only SQL (max 5 GB scanned per
+query) to answer.
+
+```bash
+python bot.py    # leave running; Ctrl+C to stop
+```
+
+It uses Slack Socket Mode, so it runs from your laptop with no public server. It
+needs `SLACK_BOT_TOKEN` (xoxb-) and `SLACK_APP_TOKEN` (xapp-) in `.env`. The weekly
+GitHub Actions run doesn't need these.
+
 ## GitHub Actions
 
 Add every variable above as a repository secret (Settings > Secrets and variables >
@@ -52,10 +72,13 @@ raw JSON with no surrounding quotes. Then go to Actions > Product Pulse > Run wo
 
 ```
 config.py                  loads .env, writes the SA key to a temp file for BigQuery
-queries/metrics.sql        the SQL that gets run
+queries/*.sql              the metrics: every file here runs each week
 src/bigquery_client.py     run_query(sql) -> list[dict]
-src/summarize.py           summarize(rows) -> text, via the Claude API
+src/claude.py              call_claude(...): shared Claude API helper
+src/summarize.py           summarize(results) -> weekly report text
+src/ask.py                 answer_question(q, context): Claude + run_sql tool loop
 src/deliver.py             post_to_slack(text), send_email(subject, text)
 pipeline.py                runs the 4 stages in order
+bot.py                     Slack Q&A bot (Socket Mode)
 .github/workflows/pipeline.yml   weekly + manual schedule
 ```

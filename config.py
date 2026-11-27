@@ -29,6 +29,9 @@ ANTHROPIC_MODEL = _get("ANTHROPIC_MODEL") or "claude-haiku-5-5"
 
 # --- Slack ---
 SLACK_WEBHOOK_URL = _get("SLACK_WEBHOOK_URL")
+# Only needed by bot.py (the Q&A bot), not by the weekly pipeline.
+SLACK_BOT_TOKEN = _get("SLACK_BOT_TOKEN")
+SLACK_APP_TOKEN = _get("SLACK_APP_TOKEN")
 
 # --- Resend ---
 RESEND_API_KEY = _get("RESEND_API_KEY")
@@ -46,6 +49,10 @@ def has_anthropic():
 
 def has_slack():
     return bool(SLACK_WEBHOOK_URL)
+
+
+def has_slack_bot():
+    return bool(SLACK_BOT_TOKEN and SLACK_APP_TOKEN)
 
 
 def has_resend():
