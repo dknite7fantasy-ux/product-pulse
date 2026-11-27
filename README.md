@@ -82,6 +82,13 @@ Create. The ticket automatically includes the SQL from the thread and a link bac
 to Slack (`src/jira.py`). It needs `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`
 and `JIRA_PROJECT_KEY` in `.env`, plus **Interactivity** turned on in the Slack app.
 
+**Status updates back in Slack:** while `bot.py` runs, it checks Jira every
+60 seconds (`src/jira_watch.py`). When a bot-created ticket changes status (To Do →
+In Progress → Done), it replies in the Slack thread the ticket came from, which it
+finds from the Slack link in the ticket. Last-seen statuses are kept in
+`.pulse_state.json` (gitignored), so moves made while the bot was off get posted
+when it starts again.
+
 It uses Slack Socket Mode, so it runs from your laptop with no public server. It
 needs `SLACK_BOT_TOKEN` (xoxb-) and `SLACK_APP_TOKEN` (xapp-) in `.env`. The weekly
 GitHub Actions run doesn't need these.
@@ -104,6 +111,7 @@ src/ask.py                 answer_question(q, context): Claude + run_sql tool lo
 src/catalog.py             discovers tables/columns in BQ_DATASETS; search_fields(term)
 src/reports.py             fixed reports: find_customers, customer_profile
 src/jira.py                create_issue(...): Jira ticket with SQL + Slack link
+src/jira_watch.py          posts ticket status changes back into their Slack thread
 src/deliver.py             post_to_slack(text), send_email(subject, text)
 pipeline.py                runs the 4 stages in order
 bot.py                     Slack Q&A bot (Socket Mode)

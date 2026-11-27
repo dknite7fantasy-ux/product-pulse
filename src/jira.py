@@ -63,3 +63,34 @@ def create_issue(summary, description, sql_queries=(), slack_link=None, requeste
 
     key = response.json()["key"]
     return f"{config.JIRA_BASE_URL}/browse/{key}"
+
+
+def _get(path, **params):
+    response = requests.get(
+        f"{config.JIRA_BASE_URL}/rest/api/3/{path}",
+        params=params,
+        auth=(config.JIRA_EMAIL, config.JIRA_API_TOKEN),
+        headers={"Accept": "application/json"},
+        timeout=30,
+    )
+    if not response.ok:
+        raise RuntimeError(f"Jira error {response.status_code}: {response.text[:300]}")
+    return response.json()
+
+
+def bot_tickets():
+    """Every ticket the bot created (label product-pulse), with status and description."""
+    jql = f'project = {config.JIRA_PROJECT_KEY} AND labels = "product-pulse" ORDER BY updated DESC'
+    return _get("search/jql", jql=jql, fields="status,summary,description", maxResults=100)["issues"]
+
+
+def last_status_change(key):
+    """(who, from_status, to_status) of the ticket's most recent status change, or None."""
+    page = _get(f"issue/{key}/changelog", maxResults=100)
+    if not page["isLast"]:  # jump to the newest entries
+        page = _get(f"issue/{key}/changelog", startAt=max(0, page["total"] - 100), maxResults=100)
+    for entry in reversed(page["values"]):
+        for item in entry["items"]:
+            if item["field"] == "status":
+                return entry["author"]["displayName"], item["fromString"], item["toString"]
+    return None

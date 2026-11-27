@@ -16,7 +16,7 @@ from slack_sdk import WebClient
 
 import config
 from src import catalog
-from src import jira
+from src import jira, jira_watch
 from src.ask import _get_system_prompt, answer_question
 
 REFRESH_WORDS = {"refresh", "reload", "restart"}
@@ -133,7 +133,12 @@ def handle_jira_create(ack, body, client):
             draft["summary"], draft["description"], draft["sql"],
             slack_link=draft["slack_link"], requester=body["user"].get("name", "a Slack user"),
         )
-        _finish_draft(client, body, f":white_check_mark: Created by {clicker}: <{url}|{url.rsplit('/', 1)[-1]}>")
+        key = url.rsplit("/", 1)[-1]
+        jira_watch.remember(key)  # so its first status change gets posted here
+        _finish_draft(
+            client, body,
+            f":white_check_mark: Created by {clicker}: <{url}|{key}>. I'll post here when its status changes.",
+        )
         print(f"[bot] created Jira ticket {url}")
     except Exception as e:
         PENDING_TICKETS[body["actions"][0]["value"]] = draft  # keep it so they can retry
@@ -152,5 +157,7 @@ def handle_jira_cancel(ack, body, client):
 
 if __name__ == "__main__":
     _get_system_prompt()  # discover tables now so dataset problems show up at startup
+    if config.has_jira():
+        jira_watch.start(app.client)
     print("Product Pulse bot is running. @mention it in Slack. Ctrl+C to stop.")
     SocketModeHandler(app, config.SLACK_APP_TOKEN).start()
