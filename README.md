@@ -60,8 +60,10 @@ python bot.py    # leave running; Ctrl+C to stop
 
 **Which data it can see:** `BQ_DATASETS` in `.env` (comma-separated
 `project.dataset`). At startup the bot reads every table and column in those
-datasets (`src/catalog.py`), so adding data means adding a dataset to the list
-and restarting. You can also ask "which tables have a ___ field?", which uses
+datasets (`src/catalog.py`). The table list reloads by itself every 10 minutes,
+when a field search finds nothing, or when you say `@productanalyst refresh`, so
+new tables in a listed dataset show up without a restart. Changing
+`BQ_DATASETS` itself still needs a restart, since `.env` is read at startup. You can also ask "which tables have a ___ field?", which uses
 the `search_fields` tool. Queries outside the listed datasets are refused. For
 datasets in your own project, give the service account the **BigQuery Data
 Viewer** role. To explain business rules the column names can't, add a line to

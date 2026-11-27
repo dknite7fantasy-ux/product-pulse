@@ -14,7 +14,10 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk import WebClient
 
 import config
+from src import catalog
 from src.ask import _get_system_prompt, answer_question
+
+REFRESH_WORDS = {"refresh", "reload", "restart"}
 
 if not (config.has_slack_bot() and config.has_bigquery() and config.has_anthropic()):
     raise SystemExit(
@@ -55,6 +58,11 @@ def handle_mention(event, client):
     try:
         if not question:
             answer = "Ask me anything about the store's data, e.g. _what's the annualized revenue run rate?_"
+        elif question.lower().strip(" .!?") in REFRESH_WORDS:
+            counts = catalog.refresh()
+            answer = ":arrows_counterclockwise: Reloaded the table list:\n" + "\n".join(
+                f"• `{ds}`: {n} tables" for ds, n in counts.items()
+            )
         else:
             answer = answer_question(question, _conversation_context(client, event))
     except Exception as e:

@@ -50,16 +50,19 @@ How to work:
 Reply format (Slack): a direct answer first, then up to 4 short bullets using "•". Use *single asterisks* for bold. No headings, no tables, under 150 words (a customer profile or field search may use up to 8 bullets)."""
 
 _system_prompt = None
+_prompt_built_from = None  # catalog.loaded_at the prompt was built from
 
 
 def _get_system_prompt():
-    """Build the prompt once, from the live catalog (runs at the first question)."""
-    global _system_prompt
-    if _system_prompt is None:
+    """Build the prompt from the live catalog, rebuilding whenever the catalog reloads."""
+    global _system_prompt, _prompt_built_from
+    overview = catalog.schema_overview()  # reloads the catalog first if it's stale
+    if _system_prompt is None or _prompt_built_from != catalog.loaded_at:
         notes = "\n".join(
             f"- {ds}: {DATASET_NOTES[ds]}" for ds in config.BQ_DATASETS if ds in DATASET_NOTES
         ) or "- (none)"
-        _system_prompt = SYSTEM_PROMPT_TEMPLATE.format(catalog=catalog.schema_overview(), notes=notes)
+        _system_prompt = SYSTEM_PROMPT_TEMPLATE.format(catalog=overview, notes=notes)
+        _prompt_built_from = catalog.loaded_at
     return _system_prompt
 
 
