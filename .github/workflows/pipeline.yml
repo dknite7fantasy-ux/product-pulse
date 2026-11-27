@@ -1,0 +1,35 @@
+name: Product Pulse
+
+on:
+  # "Run workflow" button in the GitHub Actions tab
+  workflow_dispatch:
+  # Every Monday at 14:00 UTC (cron times are always UTC)
+  schedule:
+    - cron: "0 14 * * 1"
+
+jobs:
+  run-pipeline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Run pipeline
+        run: python pipeline.py
+        # Repository secrets (Settings > Secrets and variables > Actions),
+        # exposed under the same names config.py reads from .env.
+        env:
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GCP_SA_JSON: ${{ secrets.GCP_SA_JSON }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_MODEL: ${{ secrets.ANTHROPIC_MODEL }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          RESEND_FROM: ${{ secrets.RESEND_FROM }}
+          RESEND_TO: ${{ secrets.RESEND_TO }}
