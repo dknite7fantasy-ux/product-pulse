@@ -10,6 +10,7 @@ from datetime import date
 
 from src.bigquery_client import run_query
 from src.claude import call_claude, text_of
+from src.reports import REPORT_TOOLS
 
 MAX_TOOL_ROUNDS = 6
 MAX_ROWS_RETURNED = 200
@@ -32,11 +33,15 @@ SYSTEM_PROMPT = f"""You are Product Pulse, a product analyst bot answering quest
 
 How to work:
 - If the conversation already contains the numbers needed, you may answer from them directly.
+- Questions about a specific customer/client: use find_customers (by name) then customer_profile (by id). If several customers match a name, list them briefly and ask which one. A customer id given directly can go straight to customer_profile.
 - Otherwise call run_sql (BigQuery Standard SQL, fully-qualified table names). Aggregate in SQL; don't pull raw rows.
 - For projections (e.g. annualized rates), state the method and assumptions in one line, and prefer full months over the partial current month.
-- Never reveal personal details (names, emails, addresses) of individual users; aggregate only.
+- Customer names, city/state and purchase history may be shown. Never show emails, street addresses, postal codes, coordinates or IP addresses.
 
-Reply format (Slack): a direct answer first, then up to 4 short bullets using "•". Use *single asterisks* for bold. No headings, no tables, under 150 words."""
+Reply format (Slack): a direct answer first, then up to 4 short bullets using "•". Use *single asterisks* for bold. No headings, no tables, under 150 words (a customer profile may use up to 8 bullets)."""
+
+# Columns run_sql may not select. The fixed reports already leave these out.
+BLOCKED_COLUMNS = re.compile(r"(?i)\b(email|street_address|ip_address|latitude|longitude|user_geom)\b")
 
 RUN_SQL_TOOL = {
     "name": "run_sql",
@@ -61,12 +66,28 @@ def _run_sql_safely(sql):
     cleaned = sql.strip().rstrip(";")
     if not re.match(r"(?is)^\s*(select|with)\b", cleaned) or ";" in cleaned:
         return json.dumps({"error": "Only a single SELECT or WITH query is allowed."}), True
+    if BLOCKED_COLUMNS.search(cleaned):
+        return json.dumps({"error": "Personal contact/location columns are not allowed."}), True
     try:
         rows = run_query(cleaned, max_gb=5)
     except Exception as e:  # BigQuery syntax errors etc. go back to Claude to fix
         return json.dumps({"error": str(e)[:1500]}), True
     payload = {"row_count": len(rows), "rows": rows[:MAX_ROWS_RETURNED]}
     return json.dumps(payload, default=str), False
+
+
+def _run_tool(name, tool_input):
+    """Dispatch one tool call from Claude; return (json_string, is_error)."""
+    if name == "run_sql":
+        print(f"[ask] running SQL:\n{tool_input.get('sql', '')}\n")
+        return _run_sql_safely(tool_input.get("sql", ""))
+    if name in REPORT_TOOLS:
+        print(f"[ask] running report {name}({tool_input})")
+        try:
+            return json.dumps(REPORT_TOOLS[name]["run"](tool_input), default=str), False
+        except Exception as e:
+            return json.dumps({"error": str(e)[:1500]}), True
+    return json.dumps({"error": f"Unknown tool {name}"}), True
 
 
 def answer_question(question, context=""):
@@ -76,9 +97,10 @@ def answer_question(question, context=""):
         prompt += f"Earlier messages in this conversation:\n<context>\n{context}\n</context>\n\n"
     prompt += f"Question: {question}"
     messages = [{"role": "user", "content": prompt}]
+    tools = [RUN_SQL_TOOL] + [r["definition"] for r in REPORT_TOOLS.values()]
 
     for _ in range(MAX_TOOL_ROUNDS):
-        body = call_claude(SYSTEM_PROMPT, messages, tools=[RUN_SQL_TOOL], effort="medium", max_tokens=8000)
+        body = call_claude(SYSTEM_PROMPT, messages, tools=tools, effort="medium", max_tokens=8000)
         # Send Claude's full reply back unchanged (including any thinking blocks).
         messages.append({"role": "assistant", "content": body["content"]})
 
@@ -88,8 +110,7 @@ def answer_question(question, context=""):
         results = []
         for block in body["content"]:
             if block["type"] == "tool_use":
-                print(f"[ask] running SQL:\n{block['input'].get('sql', '')}\n")
-                content, is_error = _run_sql_safely(block["input"].get("sql", ""))
+                content, is_error = _run_tool(block["name"], block["input"])
                 results.append({
                     "type": "tool_result",
                     "tool_use_id": block["id"],

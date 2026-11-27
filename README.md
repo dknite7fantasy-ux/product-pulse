@@ -58,6 +58,12 @@ query) to answer.
 python bot.py    # leave running; Ctrl+C to stop
 ```
 
+For common requests the bot uses fixed, tested reports in `src/reports.py`
+instead of writing SQL. Today that's `find_customers` (search by name) and
+`customer_profile` (one customer's history: "what's the info on client Jamie
+Perez?"). Add a report by writing a function there and registering it in
+`REPORT_TOOLS`. Emails, street addresses and coordinates are never returned.
+
 It uses Slack Socket Mode, so it runs from your laptop with no public server. It
 needs `SLACK_BOT_TOKEN` (xoxb-) and `SLACK_APP_TOKEN` (xapp-) in `.env`. The weekly
 GitHub Actions run doesn't need these.
