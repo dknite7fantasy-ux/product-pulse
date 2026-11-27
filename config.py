@@ -7,6 +7,7 @@ import atexit
 import json
 import os
 import tempfile
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 
@@ -39,6 +40,15 @@ SLACK_WEBHOOK_URL = _get("SLACK_WEBHOOK_URL")
 SLACK_BOT_TOKEN = _get("SLACK_BOT_TOKEN")
 SLACK_APP_TOKEN = _get("SLACK_APP_TOKEN")
 
+# --- Jira (bot.py only: "open a ticket for this") ---
+# Keep only https://yoursite.atlassian.net, even if a full board/ticket link was pasted.
+_jira_url = urlparse(_get("JIRA_BASE_URL"))
+JIRA_BASE_URL = f"{_jira_url.scheme}://{_jira_url.netloc}" if _jira_url.netloc else ""
+JIRA_EMAIL = _get("JIRA_EMAIL")
+JIRA_API_TOKEN = _get("JIRA_API_TOKEN")
+JIRA_PROJECT_KEY = _get("JIRA_PROJECT_KEY")
+JIRA_ISSUE_TYPE = _get("JIRA_ISSUE_TYPE") or "Task"
+
 # --- Resend ---
 RESEND_API_KEY = _get("RESEND_API_KEY")
 RESEND_FROM = _get("RESEND_FROM") or "onboarding@resend.dev"
@@ -59,6 +69,10 @@ def has_slack():
 
 def has_slack_bot():
     return bool(SLACK_BOT_TOKEN and SLACK_APP_TOKEN)
+
+
+def has_jira():
+    return bool(JIRA_BASE_URL and JIRA_EMAIL and JIRA_API_TOKEN and JIRA_PROJECT_KEY)
 
 
 def has_resend():

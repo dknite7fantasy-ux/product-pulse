@@ -75,6 +75,13 @@ instead of writing SQL. Today that's `find_customers` (search by name) and
 Perez?"). Add a report by writing a function there and registering it in
 `REPORT_TOOLS`. Emails, street addresses and coordinates are never returned.
 
+**Jira tickets:** in a thread, say `@productanalyst open a Jira ticket for this`.
+Claude drafts the ticket (finding, numbers, next steps) and the bot shows it with
+**Create in Jira** / **Cancel** buttons. Nothing is created until a person clicks
+Create. The ticket automatically includes the SQL from the thread and a link back
+to Slack (`src/jira.py`). It needs `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`
+and `JIRA_PROJECT_KEY` in `.env`, plus **Interactivity** turned on in the Slack app.
+
 It uses Slack Socket Mode, so it runs from your laptop with no public server. It
 needs `SLACK_BOT_TOKEN` (xoxb-) and `SLACK_APP_TOKEN` (xapp-) in `.env`. The weekly
 GitHub Actions run doesn't need these.
@@ -94,6 +101,9 @@ src/bigquery_client.py     run_query(sql) -> list[dict]
 src/claude.py              call_claude(...): shared Claude API helper
 src/summarize.py           summarize(results) -> weekly report text
 src/ask.py                 answer_question(q, context): Claude + run_sql tool loop
+src/catalog.py             discovers tables/columns in BQ_DATASETS; search_fields(term)
+src/reports.py             fixed reports: find_customers, customer_profile
+src/jira.py                create_issue(...): Jira ticket with SQL + Slack link
 src/deliver.py             post_to_slack(text), send_email(subject, text)
 pipeline.py                runs the 4 stages in order
 bot.py                     Slack Q&A bot (Socket Mode)

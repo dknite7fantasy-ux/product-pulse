@@ -7,6 +7,7 @@ works from your laptop with no public server or URL.
 """
 import re
 import ssl
+import uuid
 
 import certifi
 from slack_bolt import App
@@ -15,9 +16,14 @@ from slack_sdk import WebClient
 
 import config
 from src import catalog
+from src import jira
 from src.ask import _get_system_prompt, answer_question
 
 REFRESH_WORDS = {"refresh", "reload", "restart"}
+
+# Ticket drafts waiting for someone to click Create/Cancel, keyed by a random id.
+# Kept in memory, so drafts from before a bot restart can't be created.
+PENDING_TICKETS = {}
 
 if not (config.has_slack_bot() and config.has_bigquery() and config.has_anthropic()):
     raise SystemExit(
@@ -55,6 +61,7 @@ def handle_mention(event, client):
     placeholder = client.chat_postMessage(
         channel=event["channel"], thread_ts=thread_ts, text=":hourglass_flowing_sand: Looking into it…"
     )
+    draft = None
     try:
         if not question:
             answer = "Ask me anything about the store's data, e.g. _what's the annualized revenue run rate?_"
@@ -64,10 +71,83 @@ def handle_mention(event, client):
                 f"• `{ds}`: {n} tables" for ds, n in counts.items()
             )
         else:
-            answer = answer_question(question, _conversation_context(client, event))
+            answer, draft = answer_question(question, _conversation_context(client, event), thread_key=thread_ts)
     except Exception as e:
         answer = f":warning: Something went wrong: {e}"
     client.chat_update(channel=event["channel"], ts=placeholder["ts"], text=answer)
+
+    if draft:
+        _post_ticket_draft(client, event, thread_ts, draft)
+
+
+def _post_ticket_draft(client, event, thread_ts, draft):
+    """Show a drafted Jira ticket with Create / Cancel buttons."""
+    draft_id = uuid.uuid4().hex
+    link = client.chat_getPermalink(channel=event["channel"], message_ts=thread_ts)["permalink"]
+    PENDING_TICKETS[draft_id] = {**draft, "slack_link": link, "requester_id": event.get("user")}
+
+    preview = f"*{draft['summary']}*\n\n{draft['description']}"
+    if len(preview) > 2800:  # Slack's limit for one text block is 3000 characters
+        preview = preview[:2800] + "…"
+    sql_note = f"_{len(draft['sql'])} SQL quer{'y' if len(draft['sql']) == 1 else 'ies'} and a link to this thread will be attached._"
+    client.chat_postMessage(
+        channel=event["channel"],
+        thread_ts=thread_ts,
+        text=f"Draft Jira ticket: {draft['summary']}",  # fallback for notifications
+        blocks=[
+            {"type": "section", "text": {"type": "mrkdwn", "text": ":memo: *Draft Jira ticket*"}},
+            {"type": "section", "text": {"type": "mrkdwn", "text": preview}},
+            {"type": "context", "elements": [{"type": "mrkdwn", "text": sql_note}]},
+            {"type": "actions", "elements": [
+                {"type": "button", "action_id": "jira_create", "value": draft_id, "style": "primary",
+                 "text": {"type": "plain_text", "text": "Create in Jira"}},
+                {"type": "button", "action_id": "jira_cancel", "value": draft_id,
+                 "text": {"type": "plain_text", "text": "Cancel"}},
+            ]},
+        ],
+    )
+
+
+def _finish_draft(client, body, message):
+    """Replace the draft's buttons with a final status line."""
+    client.chat_update(
+        channel=body["channel"]["id"],
+        ts=body["message"]["ts"],
+        text=message,
+        blocks=body["message"]["blocks"][:2] + [
+            {"type": "context", "elements": [{"type": "mrkdwn", "text": message}]}
+        ],
+    )
+
+
+@app.action("jira_create")
+def handle_jira_create(ack, body, client):
+    ack()  # tell Slack we got the click (must happen within 3 seconds)
+    draft = PENDING_TICKETS.pop(body["actions"][0]["value"], None)
+    clicker = f"<@{body['user']['id']}>"
+    if not draft:
+        _finish_draft(client, body, ":warning: This draft expired (the bot restarted). Ask again to redraft it.")
+        return
+    try:
+        url = jira.create_issue(
+            draft["summary"], draft["description"], draft["sql"],
+            slack_link=draft["slack_link"], requester=body["user"].get("name", "a Slack user"),
+        )
+        _finish_draft(client, body, f":white_check_mark: Created by {clicker}: <{url}|{url.rsplit('/', 1)[-1]}>")
+        print(f"[bot] created Jira ticket {url}")
+    except Exception as e:
+        PENDING_TICKETS[body["actions"][0]["value"]] = draft  # keep it so they can retry
+        client.chat_postMessage(
+            channel=body["channel"]["id"], thread_ts=body["message"].get("thread_ts"),
+            text=f":warning: Couldn't create the ticket: {e}",
+        )
+
+
+@app.action("jira_cancel")
+def handle_jira_cancel(ack, body, client):
+    ack()
+    PENDING_TICKETS.pop(body["actions"][0]["value"], None)
+    _finish_draft(client, body, f":x: Cancelled by <@{body['user']['id']}>.")
 
 
 if __name__ == "__main__":

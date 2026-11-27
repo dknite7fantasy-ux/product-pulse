@@ -141,14 +141,50 @@ def _run_sql_safely(sql):
     return json.dumps(payload, default=str), False
 
 
-def _run_tool(name, tool_input):
+DRAFT_TICKET_TOOL = {
+    "name": "draft_jira_ticket",
+    "description": (
+        "Draft a Jira ticket when the user asks to open/file/create a ticket. This does NOT "
+        "create it: the user reviews the draft in Slack and clicks Create. The SQL used in this "
+        "thread and a link back to it are attached automatically."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "summary": {"type": "string", "description": "Ticket title, under 100 characters, stating the problem and key number."},
+            "description": {
+                "type": "string",
+                "description": (
+                    "Plain text, paragraphs separated by blank lines: what was found, the key "
+                    "numbers (with time period), why it matters, and 2-3 suggested next steps."
+                ),
+            },
+        },
+        "required": ["summary", "description"],
+        "additionalProperties": False,
+    },
+    "strict": True,
+}
+
+# SQL run so far in each Slack thread, so tickets can attach their evidence.
+THREAD_SQL = {}
+
+
+def _run_tool(name, tool_input, session):
     """Dispatch one tool call from Claude; return (json_string, is_error)."""
     if name == "run_sql":
         print(f"[ask] running SQL:\n{tool_input.get('sql', '')}\n")
-        return _run_sql_safely(tool_input.get("sql", ""))
+        content, is_error = _run_sql_safely(tool_input.get("sql", ""))
+        if not is_error:
+            session["sql"].append(tool_input["sql"])
+        return content, is_error
     if name == "search_fields":
         print(f"[ask] searching fields for {tool_input.get('term')!r}")
         return json.dumps(catalog.search_fields(tool_input.get("term", ""))), False
+    if name == "draft_jira_ticket":
+        print(f"[ask] drafted ticket: {tool_input.get('summary')}")
+        session["draft"] = {"summary": tool_input["summary"], "description": tool_input["description"]}
+        return json.dumps({"status": "Draft shown to the user with Create/Cancel buttons."}), False
     if name in REPORT_TOOLS:
         print(f"[ask] running report {name}({tool_input})")
         try:
@@ -158,27 +194,49 @@ def _run_tool(name, tool_input):
     return json.dumps({"error": f"Unknown tool {name}"}), True
 
 
-def answer_question(question, context=""):
-    """Return a Slack-ready answer to `question`, using `context` (earlier messages) if given."""
+def answer_question(question, context="", thread_key=None):
+    """Answer `question` (using `context`, the earlier messages, if given).
+
+    Returns (answer_text, draft) where draft is None or a ticket the user can
+    approve: {"summary", "description", "sql"}.
+    """
     prompt = f"Today is {date.today():%Y-%m-%d}.\n\n"
     if context:
         prompt += f"Earlier messages in this conversation:\n<context>\n{context}\n</context>\n\n"
     prompt += f"Question: {question}"
     messages = [{"role": "user", "content": prompt}]
+
     tools = [RUN_SQL_TOOL, SEARCH_FIELDS_TOOL] + [r["definition"] for r in REPORT_TOOLS.values()]
+    system = _get_system_prompt()
+    if config.has_jira():
+        tools.append(DRAFT_TICKET_TOOL)
+        system += (
+            "\n\nTickets: if the user asks to open/file/create a ticket, call draft_jira_ticket based on "
+            "the conversation (run queries first if you need numbers). Then reply in one line that the "
+            "draft is below for review. Don't claim the ticket was created."
+        )
+
+    sql_log = THREAD_SQL.setdefault(thread_key, []) if thread_key else []
+    session = {"sql": sql_log, "draft": None}
+
+    def _result(text):
+        draft = session["draft"]
+        if draft:
+            draft = {**draft, "sql": list(sql_log[-5:])}  # the latest queries are the evidence
+        return text, draft
 
     for _ in range(MAX_TOOL_ROUNDS):
-        body = call_claude(_get_system_prompt(), messages, tools=tools, effort="medium", max_tokens=8000)
+        body = call_claude(system, messages, tools=tools, effort="medium", max_tokens=8000)
         # Send Claude's full reply back unchanged (including any thinking blocks).
         messages.append({"role": "assistant", "content": body["content"]})
 
         if body["stop_reason"] != "tool_use":
-            return text_of(body) or "Sorry, I couldn't come up with an answer."
+            return _result(text_of(body) or "Sorry, I couldn't come up with an answer.")
 
         results = []
         for block in body["content"]:
             if block["type"] == "tool_use":
-                content, is_error = _run_tool(block["name"], block["input"])
+                content, is_error = _run_tool(block["name"], block["input"], session)
                 results.append({
                     "type": "tool_result",
                     "tool_use_id": block["id"],
@@ -187,4 +245,4 @@ def answer_question(question, context=""):
                 })
         messages.append({"role": "user", "content": results})
 
-    return "Sorry, that question needed too many queries. Try asking something more specific."
+    return _result("Sorry, that question needed too many queries. Try asking something more specific.")
