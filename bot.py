@@ -17,9 +17,10 @@ from slack_sdk import WebClient
 import config
 from src import catalog
 from src import jira, jira_watch
-from src.ask import _get_system_prompt, answer_question
+from src.ask import THREAD_LOG, _get_system_prompt, answer_question
 
 REFRESH_WORDS = {"refresh", "reload", "restart"}
+SHOW_SQL_WORDS = {"show sql", "show me the sql", "show the sql"}
 
 # Ticket drafts waiting for someone to click Create/Cancel, keyed by a random id.
 # Kept in memory, so drafts from before a bot restart can't be created.
@@ -52,6 +53,24 @@ def _conversation_context(client, event):
     return "\n\n---\n\n".join(m.get("text", "") for m in messages if m.get("text"))
 
 
+def _show_sql(thread_ts):
+    """The newest SQL used in this thread, as much as fits in one Slack message."""
+    log = THREAD_LOG.get(thread_ts, [])
+    if not log:
+        return "I don't have any SQL for this thread. Ask a data question here first (restarting the bot clears the SQL)."
+    blocks, size = [], 0
+    for query in reversed(log):
+        # Slack needs &, < and > escaped, even inside code blocks.
+        sql = query["sql"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        if blocks and size + len(sql) > 3300:
+            break
+        if len(sql) > 3300:
+            sql = sql[:3300] + "\n-- cut off: the full SQL is in the bot's terminal"
+        blocks.append(f"```{sql}```")
+        size += len(sql)
+    return f"*SQL used in this thread* (showing {len(blocks)} of {len(log)}, newest first)\n" + "\n".join(blocks)
+
+
 @app.event("app_mention")
 def handle_mention(event, client):
     question = re.sub(r"<@[A-Z0-9]+>", "", event["text"]).strip()
@@ -70,8 +89,15 @@ def handle_mention(event, client):
             answer = ":arrows_counterclockwise: Reloaded the table list:\n" + "\n".join(
                 f"• `{ds}`: {n} tables" for ds, n in counts.items()
             )
+        elif question.lower().strip(" .!?") in SHOW_SQL_WORDS:
+            answer = _show_sql(thread_ts)
         else:
-            answer, draft = answer_question(question, _conversation_context(client, event), thread_key=thread_ts)
+            refined = []
+            answer, draft = answer_question(
+                question, _conversation_context(client, event), thread_key=thread_ts, on_refined=refined.append,
+            )
+            if refined:
+                answer = f":mag: *How I understood your question:* {refined[0]}\n\n{answer}"
     except Exception as e:
         answer = f":warning: Something went wrong: {e}"
     client.chat_update(channel=event["channel"], ts=placeholder["ts"], text=answer)
