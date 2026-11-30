@@ -6,29 +6,70 @@ on:
   # Every Monday at 14:00 UTC (cron times are always UTC)
   schedule:
     - cron: "0 14 * * 1"
-    # Schedule test: Sunday, November 29, 2026 at 10:05 PM CST. Remove after the test, or it repeats every year.
-    - cron: "5 4 30 11 *"
+    # One-time test: send at 11:00 PM CST on Sunday, Nov 29, 2026 (05:00 UTC, Nov 30).
+    # GitHub can start late, so it tries every 5 minutes from 10:20 to 10:55 PM CST.
+    # The first run waits until 11:00 to send, and the others stop. Remove after the test.
+    - cron: "20-55/5 4 30 11 *"
+
+# Let the job check whether an earlier run already sent the report
+permissions:
+  contents: read
+  actions: read
+
+# Run the 11:00 PM test runs one at a time. Other runs aren't affected.
+concurrency:
+  group: ${{ github.event.schedule == '20-55/5 4 30 11 *' && 'send-at-11pm-test' || github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   run-pipeline:
+    # Ignore late runs from schedules that have been removed
+    if: ${{ github.event_name != 'schedule' || github.event.schedule == '0 14 * * 1' || github.event.schedule == '20-55/5 4 30 11 *' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      # Only set for the one-time test
+      SEND_AT: ${{ github.event.schedule == '20-55/5 4 30 11 *' && '2026-11-30T05:00:00+00:00' || '' }}
     steps:
+      - name: Check if the test report was already sent
+        id: check
+        if: ${{ github.event.schedule == '20-55/5 4 30 11 *' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          late=$(( $(date +%s) - $(date -d "$SEND_AT" +%s) ))
+          if [ "$late" -gt 10800 ]; then
+            echo "More than 3 hours late, so not sending."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$late" -gt 0 ]; then sleep 20; fi  # give GitHub time to record the earlier run's result
+          sent=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?event=schedule&status=success&head_sha=$GITHUB_SHA" --jq .total_count)
+          if [ "$sent" -gt 0 ]; then
+            echo "An earlier run already sent it, so stopping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@v4
+        if: ${{ steps.check.outputs.skip != 'true' }}
 
       - uses: actions/setup-python@v5
+        if: ${{ steps.check.outputs.skip != 'true' }}
         with:
           python-version: "3.11"
           cache: pip
 
       - run: pip install -r requirements.txt
+        if: ${{ steps.check.outputs.skip != 'true' }}
 
       - name: Run pipeline
-        run: python pipeline.py
+        if: ${{ steps.check.outputs.skip != 'true' }}
+        run: python -u pipeline.py
         # Repository secrets (Settings > Secrets and variables > Actions),
         # exposed under the same names config.py reads from .env.
         env:
           # Only set when GitHub's scheduler started the run, so a manual run can't show it
-          SCHEDULED_FOR: ${{ github.event.schedule == '5 4 30 11 *' && 'Sunday, November 29, 2026 at 10:05 PM CST' || github.event.schedule == '0 14 * * 1' && 'Monday at 14:00 UTC' || '' }}
+          SCHEDULED_FOR: ${{ github.event.schedule == '20-55/5 4 30 11 *' && 'Sunday, November 29, 2026 at 11:00 PM CST' || github.event.schedule == '0 14 * * 1' && 'Monday at 14:00 UTC' || '' }}
           REPORT_TZ: America/Chicago
           GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
           GCP_SA_JSON: ${{ secrets.GCP_SA_JSON }}
