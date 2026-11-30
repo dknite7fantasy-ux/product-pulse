@@ -62,7 +62,7 @@ def main():
         )
 
     subject = f"Product Pulse: {date.today():%b %d, %Y}"
-    message = f"*{subject}*\n\n{summary}\n\n_Questions? Reply in this thread and @mention Product Pulse._"
+    message = f"*{subject}*\n\n{summary}\n\n_Questions? Reply in this thread and mention @productanalyst._"
 
     # --- Stage 3: Slack ---
     print("\n== 3. Deliver (Slack) ==")
