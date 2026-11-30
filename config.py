@@ -1,4 +1,4 @@
-"""Loads every setting from .env (locally) or the environment (GitHub Actions).
+"""Loads every setting from .env or the environment.
 
 Each stage asks config whether its credentials are present, so a missing
 value means "skip this stage" instead of a crash.
@@ -11,8 +11,7 @@ from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 
-# Read .env if it exists. In GitHub Actions there is no .env; the values come
-# from repository secrets mapped to environment variables instead.
+# Read .env if it exists.
 load_dotenv()
 
 
@@ -36,7 +35,7 @@ ANTHROPIC_MODEL = _get("ANTHROPIC_MODEL") or "claude-haiku-5-5"
 
 # --- Slack ---
 SLACK_WEBHOOK_URL = _get("SLACK_WEBHOOK_URL")
-# Only needed by bot.py (the Q&A bot), not by the weekly pipeline.
+# Only needed by bot.py (the Q&A bot), not by pipeline.py.
 SLACK_BOT_TOKEN = _get("SLACK_BOT_TOKEN")
 SLACK_APP_TOKEN = _get("SLACK_APP_TOKEN")
 
@@ -48,11 +47,6 @@ JIRA_EMAIL = _get("JIRA_EMAIL")
 JIRA_API_TOKEN = _get("JIRA_API_TOKEN")
 JIRA_PROJECT_KEY = _get("JIRA_PROJECT_KEY")
 JIRA_ISSUE_TYPE = _get("JIRA_ISSUE_TYPE") or "Task"
-
-# --- Resend ---
-RESEND_API_KEY = _get("RESEND_API_KEY")
-RESEND_FROM = _get("RESEND_FROM") or "onboarding@resend.dev"
-RESEND_TO = _get("RESEND_TO")
 
 
 def has_bigquery():
@@ -75,10 +69,6 @@ def has_jira():
     return bool(JIRA_BASE_URL and JIRA_EMAIL and JIRA_API_TOKEN and JIRA_PROJECT_KEY)
 
 
-def has_resend():
-    return bool(RESEND_API_KEY and RESEND_TO)
-
-
 _sa_key_path = None
 
 
@@ -86,7 +76,7 @@ def service_account_key_path():
     """Write GCP_SA_JSON to a private temp file and return its path.
 
     The BigQuery client wants a key *file*, but we only store the key in
-    .env / GitHub Secrets. The temp file is readable only by you and is
+    .env. The temp file is readable only by you and is
     deleted when the program exits.
     """
     global _sa_key_path

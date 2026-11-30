@@ -41,7 +41,7 @@ app = App(client=WebClient(token=config.SLACK_BOT_TOKEN, ssl=ssl_context))
 def _conversation_context(client, event):
     """Collect the messages a question refers to ("the above").
 
-    In a thread: every earlier message in that thread (e.g. the weekly report).
+    In a thread: every earlier message in that thread (e.g. an earlier answer).
     Not in a thread: the last few messages in the channel before the question.
     """
     if event.get("thread_ts"):

@@ -1,13 +1,12 @@
 # Product Pulse
 
-An automated product-analytics pipeline:
+A product-analytics report and Slack Q&A bot. The report works like this:
 
 ```
 BigQuery (SQL) ──► Claude (exec summary) ──► Slack
-                                         └─► Email (Resend)
 ```
 
-It runs on a weekly schedule via GitHub Actions. Each stage skips itself if its
+Run it with `python pipeline.py`. Each stage skips itself if its
 credentials are missing, so you can add one service at a time.
 
 ## Setup
@@ -30,9 +29,6 @@ All config lives in `.env` (gitignored). `.env.example` is the blank template.
 | `ANTHROPIC_API_KEY` | 2 | platform.claude.com/settings/keys |
 | `ANTHROPIC_MODEL` | 2 | defaults to `claude-haiku-5-5` |
 | `SLACK_WEBHOOK_URL` | 3 | api.slack.com/apps > your app > Incoming Webhooks |
-| `RESEND_API_KEY` | 4 | resend.com > API Keys |
-| `RESEND_FROM` | 4 | `onboarding@resend.dev` until you verify a domain |
-| `RESEND_TO` | 4 | recipient email(s), comma-separated |
 
 To put the service-account key on one line for `.env`:
 
@@ -44,7 +40,7 @@ Paste the output as `GCP_SA_JSON='...'` (single quotes), then delete the downloa
 
 ## Adding a metric
 
-Drop a new `.sql` file in `queries/`. Every file there runs each week (in filename
+Drop a new `.sql` file in `queries/`. Every file there runs with each report (in filename
 order) and goes into the same Claude summary. No Python changes needed.
 
 ## Slack Q&A bot
@@ -90,30 +86,22 @@ finds from the Slack link in the ticket. Last-seen statuses are kept in
 when it starts again.
 
 It uses Slack Socket Mode, so it runs from your laptop with no public server. It
-needs `SLACK_BOT_TOKEN` (xoxb-) and `SLACK_APP_TOKEN` (xapp-) in `.env`. The weekly
-GitHub Actions run doesn't need these.
-
-## GitHub Actions
-
-Add every variable above as a repository secret (Settings > Secrets and variables >
-Actions > New repository secret) using the same names. For `GCP_SA_JSON`, paste the
-raw JSON with no surrounding quotes. Then go to Actions > Product Pulse > Run workflow.
+needs `SLACK_BOT_TOKEN` (xoxb-) and `SLACK_APP_TOKEN` (xapp-) in `.env`. `pipeline.py` doesn't need these.
 
 ## Project layout
 
 ```
 config.py                  loads .env, writes the SA key to a temp file for BigQuery
-queries/*.sql              the metrics: every file here runs each week
+queries/*.sql              the metrics: every file here runs with each report
 src/bigquery_client.py     run_query(sql) -> list[dict]
 src/claude.py              call_claude(...): shared Claude API helper
-src/summarize.py           summarize(results) -> weekly report text
+src/summarize.py           summarize(results) -> report text
 src/ask.py                 answer_question(q, context): Claude + run_sql tool loop
 src/catalog.py             discovers tables/columns in BQ_DATASETS; search_fields(term)
 src/reports.py             fixed reports: find_customers, customer_profile
 src/jira.py                create_issue(...): Jira ticket with SQL + Slack link
 src/jira_watch.py          posts ticket status changes back into their Slack thread
-src/deliver.py             post_to_slack(text), send_email(subject, text)
-pipeline.py                runs the 4 stages in order
+src/deliver.py             post_to_slack(text)
+pipeline.py                runs the 3 stages in order
 bot.py                     Slack Q&A bot (Socket Mode)
-.github/workflows/pipeline.yml   weekly + manual schedule
 ```

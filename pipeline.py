@@ -1,4 +1,4 @@
-"""Product Pulse: query -> summarize -> Slack -> email.
+"""Product Pulse: query -> summarize -> Slack.
 
 Run with:  python pipeline.py
 
@@ -8,11 +8,8 @@ if they aren't set yet, so you can fill in .env one service at a time.
 Every .sql file in queries/ is run (in filename order), so adding a metric is
 just adding a file.
 """
-import os
-import time
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import config
 
@@ -23,35 +20,7 @@ def skip(stage, missing):
     print(f"[skip] {stage}: set {missing} in .env to enable")
 
 
-def run_details(started, sent):
-    """When this report was scheduled, started and sent, and what started it (GitHub only)."""
-    event = os.getenv("GITHUB_EVENT_NAME", "")
-    if not event:
-        return ""
-    lines = []
-    if event == "schedule" and os.getenv("SCHEDULED_FOR"):
-        lines.append(f"Scheduled to send: {os.environ['SCHEDULED_FOR']}")
-    lines.append(f"Actually sent: {sent:%A, %B %d, %Y at %I:%M:%S %p %Z}")
-    lines.append(f"Run started: {started:%A, %B %d, %Y at %I:%M:%S %p %Z}")
-    lines.append("Started by: " + ("GitHub's scheduler (automatic)" if event == "schedule" else f"manual or other trigger ({event})"))
-    return "\n".join(lines) + "\n\n"
-
-
-def wait_to_send():
-    """On a scheduled run with SEND_AT set, wait until that time. Don't wait if it has passed."""
-    send_at = os.getenv("SEND_AT", "")
-    if not send_at or os.getenv("GITHUB_EVENT_NAME") != "schedule":
-        return
-    target = datetime.fromisoformat(send_at)
-    print(f"\nReport is ready. Holding it until {send_at}")
-    while (seconds := (target - datetime.now(timezone.utc)).total_seconds()) > 0:
-        time.sleep(min(seconds, 30))
-
-
 def main():
-    # REPORT_TZ is set on GitHub, which otherwise uses UTC. Locally, use this computer's time zone.
-    tz = ZoneInfo(os.environ["REPORT_TZ"]) if os.getenv("REPORT_TZ") else None
-    started = datetime.now(tz).astimezone(tz)
     # --- Stage 1: BigQuery ---
     print("== 1. Query (BigQuery) ==")
     if not config.has_bigquery():
@@ -92,10 +61,7 @@ def main():
             f"{name}: {rows}" for name, rows in results.items()
         )
 
-    wait_to_send()
-    sent = datetime.now(tz).astimezone(tz)
-    summary = run_details(started, sent) + summary  # shown in both Slack and the email
-    subject = f"Product Pulse: {sent:%b %d, %Y}"
+    subject = f"Product Pulse: {datetime.now():%b %d, %Y}"
     message = f"*{subject}*\n\n{summary}\n\n_Questions? Reply in this thread and mention @productanalyst._"
 
     # --- Stage 3: Slack ---
@@ -107,16 +73,6 @@ def main():
         print("Posted to Slack.")
     else:
         skip("Slack", "SLACK_WEBHOOK_URL")
-
-    # --- Stage 4: Email ---
-    print("\n== 4. Deliver (Email via Resend) ==")
-    if config.has_resend():
-        from src.deliver import send_email
-
-        email_id = send_email(subject, summary)
-        print(f"Email sent to {config.RESEND_TO} (id: {email_id}).")
-    else:
-        skip("email", "RESEND_API_KEY and RESEND_TO")
 
     print("\nDone.")
 
