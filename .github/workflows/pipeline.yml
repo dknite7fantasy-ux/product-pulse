@@ -75,7 +75,7 @@ jobs:
         # exposed under the same names config.py reads from .env.
         env:
           # Only set when GitHub's scheduler started the run, so a manual run can't show it
-          SCHEDULED_FOR: ${{ github.event.schedule == '*/5 18-19 30 11 *' && 'Scheduled test: Monday, November 30, 2026, every 5 minutes from about 12:45 to 1:55 PM CST' || github.event_name == 'schedule' && 'Monday from 14:07 UTC (backup start times until 17:37 UTC)' || '' }}
+          SCHEDULED_FOR: ${{ github.event.schedule == '*/5 18-19 30 11 *' && 'Monday, November 30, 2026 at 12:45 PM CST (test, with backup start times until 1:55 PM)' || github.event_name == 'schedule' && 'Monday from 14:07 UTC (backup start times until 17:37 UTC)' || '' }}
           REPORT_TZ: America/Chicago
           GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
           GCP_SA_JSON: ${{ secrets.GCP_SA_JSON }}
