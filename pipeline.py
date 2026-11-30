@@ -8,8 +8,10 @@ if they aren't set yet, so you can fill in .env one service at a time.
 Every .sql file in queries/ is run (in filename order), so adding a metric is
 just adding a file.
 """
-from datetime import date
+import os
+from datetime import date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import config
 
@@ -20,7 +22,21 @@ def skip(stage, missing):
     print(f"[skip] {stage}: set {missing} in .env to enable")
 
 
+def run_details(started):
+    """When this run was scheduled, when it started and what started it (GitHub only)."""
+    event = os.getenv("GITHUB_EVENT_NAME", "")
+    if not event:
+        return ""
+    lines = []
+    if event == "schedule" and os.getenv("SCHEDULED_FOR"):
+        lines.append(f"Scheduled for: {os.environ['SCHEDULED_FOR']}")
+    lines.append(f"Actually started: {started:%A, %B %d, %Y at %I:%M:%S %p %Z}")
+    lines.append("Started by: " + ("GitHub's scheduler (automatic)" if event == "schedule" else f"manual or other trigger ({event})"))
+    return "\n".join(lines) + "\n\n"
+
+
 def main():
+    started = datetime.now(ZoneInfo(os.getenv("REPORT_TZ") or "UTC"))
     # --- Stage 1: BigQuery ---
     print("== 1. Query (BigQuery) ==")
     if not config.has_bigquery():
@@ -61,6 +77,7 @@ def main():
             f"{name}: {rows}" for name, rows in results.items()
         )
 
+    summary = run_details(started) + summary  # shown in both Slack and the email
     subject = f"Product Pulse: {date.today():%b %d, %Y}"
     message = f"*{subject}*\n\n{summary}\n\n_Questions? Reply in this thread and mention @productanalyst._"
 

@@ -6,6 +6,8 @@ on:
   # Every Monday at 14:00 UTC (cron times are always UTC)
   schedule:
     - cron: "0 14 * * 1"
+    # Schedule test: Sunday, November 29, 2026 at 10:05 PM CST. Remove after the test, or it repeats every year.
+    - cron: "5 4 30 11 *"
 
 jobs:
   run-pipeline:
@@ -25,6 +27,9 @@ jobs:
         # Repository secrets (Settings > Secrets and variables > Actions),
         # exposed under the same names config.py reads from .env.
         env:
+          # Only set when GitHub's scheduler started the run, so a manual run can't show it
+          SCHEDULED_FOR: ${{ github.event.schedule == '5 4 30 11 *' && 'Sunday, November 29, 2026 at 10:05 PM CST' || github.event.schedule == '0 14 * * 1' && 'Monday at 14:00 UTC' || '' }}
+          REPORT_TZ: America/Chicago
           GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
           GCP_SA_JSON: ${{ secrets.GCP_SA_JSON }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
