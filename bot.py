@@ -22,9 +22,10 @@ from src.ask import THREAD_LOG, _get_system_prompt, answer_question
 REFRESH_WORDS = {"refresh", "reload", "restart"}
 SHOW_SQL_WORDS = {"show sql", "show me the sql", "show the sql"}
 
-# Ticket drafts waiting for someone to click Create/Cancel, keyed by a random id.
-# Kept in memory, so drafts from before a bot restart can't be created.
+# Ticket drafts and status changes waiting for someone to click a button, keyed
+# by a random id. Kept in memory, so ones from before a bot restart can't be used.
 PENDING_TICKETS = {}
+PENDING_MOVES = {}
 
 if not (config.has_slack_bot() and config.has_bigquery() and config.has_anthropic()):
     raise SystemExit(
@@ -80,7 +81,7 @@ def handle_mention(event, client):
     placeholder = client.chat_postMessage(
         channel=event["channel"], thread_ts=thread_ts, text=":hourglass_flowing_sand: Looking into it…"
     )
-    draft = None
+    actions = []
     try:
         if not question:
             answer = "Ask me anything about the store's data, e.g. _what's the annualized revenue run rate?_"
@@ -93,7 +94,7 @@ def handle_mention(event, client):
             answer = _show_sql(thread_ts)
         else:
             refined = []
-            answer, draft = answer_question(
+            answer, actions = answer_question(
                 question, _conversation_context(client, event), thread_key=thread_ts, on_refined=refined.append,
             )
             if refined:
@@ -102,8 +103,11 @@ def handle_mention(event, client):
         answer = f":warning: Something went wrong: {e}"
     client.chat_update(channel=event["channel"], ts=placeholder["ts"], text=answer)
 
-    if draft:
-        _post_ticket_draft(client, event, thread_ts, draft)
+    for action in actions:
+        if action["kind"] == "ticket":
+            _post_ticket_draft(client, event, thread_ts, action)
+        elif action["kind"] == "move":
+            _post_move_request(client, event, thread_ts, action)
 
 
 def _post_ticket_draft(client, event, thread_ts, draft):
@@ -128,6 +132,29 @@ def _post_ticket_draft(client, event, thread_ts, draft):
                 {"type": "button", "action_id": "jira_create", "value": draft_id, "style": "primary",
                  "text": {"type": "plain_text", "text": "Create in Jira"}},
                 {"type": "button", "action_id": "jira_cancel", "value": draft_id,
+                 "text": {"type": "plain_text", "text": "Cancel"}},
+            ]},
+        ],
+    )
+
+
+def _post_move_request(client, event, thread_ts, move):
+    """Ask for approval before moving a Jira ticket to another status."""
+    move_id = uuid.uuid4().hex
+    PENDING_MOVES[move_id] = move
+    link = f"<{config.JIRA_BASE_URL}/browse/{move['key']}|{move['key']}>"
+    summary = move["summary"][:300]
+    client.chat_postMessage(
+        channel=event["channel"],
+        thread_ts=thread_ts,
+        text=f"Move {move['key']} from {move['from']} to {move['to']}?",  # fallback for notifications
+        blocks=[
+            {"type": "section", "text": {"type": "mrkdwn", "text": ":twisted_rightwards_arrows: *Move Jira ticket?*"}},
+            {"type": "section", "text": {"type": "mrkdwn", "text": f"{link}: {summary}\n*{move['from']} → {move['to']}*"}},
+            {"type": "actions", "elements": [
+                {"type": "button", "action_id": "jira_move", "value": move_id, "style": "primary",
+                 "text": {"type": "plain_text", "text": "Move"}},
+                {"type": "button", "action_id": "jira_move_cancel", "value": move_id,
                  "text": {"type": "plain_text", "text": "Cancel"}},
             ]},
         ],
@@ -160,7 +187,8 @@ def handle_jira_create(ack, body, client):
             slack_link=draft["slack_link"], requester=body["user"].get("name", "a Slack user"),
         )
         key = url.rsplit("/", 1)[-1]
-        jira_watch.remember(key)  # so its first status change gets posted here
+        # So its first change gets posted here, even if the ticket is deleted
+        jira_watch.remember(key, thread=[body["channel"]["id"], body["message"].get("thread_ts")])
         _finish_draft(
             client, body,
             f":white_check_mark: Created by {clicker}: <{url}|{key}>. I'll post here when its status changes.",
@@ -178,6 +206,43 @@ def handle_jira_create(ack, body, client):
 def handle_jira_cancel(ack, body, client):
     ack()
     PENDING_TICKETS.pop(body["actions"][0]["value"], None)
+    _finish_draft(client, body, f":x: Cancelled by <@{body['user']['id']}>.")
+
+
+@app.action("jira_move")
+def handle_jira_move(ack, body, client):
+    ack()
+    move = PENDING_MOVES.pop(body["actions"][0]["value"], None)
+    clicker = f"<@{body['user']['id']}>"
+    if not move:
+        _finish_draft(client, body, ":warning: This request was already used or has expired (for example, the bot restarted). Ask again to move the ticket.")
+        return
+    key = move["key"]
+    link = f"<{config.JIRA_BASE_URL}/browse/{key}|{key}>"
+    try:
+        old_status, new_status, ticket_thread = jira_watch.move(key, move["to"])
+    except LookupError as e:  # deleted, already moved, or that status isn't possible now
+        _finish_draft(client, body, f":warning: Not moved. {e}")
+        return
+    except Exception as e:
+        PENDING_MOVES[body["actions"][0]["value"]] = move  # keep it so they can retry
+        client.chat_postMessage(
+            channel=body["channel"]["id"], thread_ts=body["message"].get("thread_ts"),
+            text=f":warning: Couldn't move the ticket: {e}",
+        )
+        return
+    done = f":white_check_mark: {clicker} moved {link}: *{old_status} → {new_status}*."
+    _finish_draft(client, body, done)
+    here = [body["channel"]["id"], body["message"].get("thread_ts")]
+    if ticket_thread and ticket_thread != here:  # also tell the thread the ticket came from
+        client.chat_postMessage(channel=ticket_thread[0], thread_ts=ticket_thread[1], text=done)
+    print(f"[bot] moved {key}: {old_status} -> {new_status}")
+
+
+@app.action("jira_move_cancel")
+def handle_jira_move_cancel(ack, body, client):
+    ack()
+    PENDING_MOVES.pop(body["actions"][0]["value"], None)
     _finish_draft(client, body, f":x: Cancelled by <@{body['user']['id']}>.")
 
 

@@ -78,12 +78,27 @@ Create. The ticket automatically includes the SQL from the thread and a link bac
 to Slack (`src/jira.py`). It needs `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`
 and `JIRA_PROJECT_KEY` in `.env`, plus **Interactivity** turned on in the Slack app.
 
-**Status updates back in Slack:** while `bot.py` runs, it checks Jira every
-60 seconds (`src/jira_watch.py`). When a bot-created ticket changes status (To Do →
-In Progress → Done), it replies in the Slack thread the ticket came from, which it
-finds from the Slack link in the ticket. Last-seen statuses are kept in
-`.pulse_state.json` (gitignored), so moves made while the bot was off get posted
-when it starts again.
+**Moving tickets from Slack:** say `@productanalyst move PC-3 to Done` (or "mark it
+in progress" in the ticket's thread). The bot shows **Move** / **Cancel** buttons and
+only changes the status after someone clicks Move. It only moves tickets in
+`JIRA_PROJECT_KEY`, and only to statuses Jira allows from the current one. It can't
+delete tickets.
+
+**Updates back in Slack:** while `bot.py` runs, it checks Jira every 60 seconds
+(`src/jira_watch.py`) and replies in the Slack thread each bot-created ticket came
+from:
+- status changes (To Do → In Progress → Done)
+- new or edited comments (author and the start of the text) and other field
+  changes (who changed which field)
+- "I can't find PC-3 in Jira anymore" if a ticket disappears. Jira gives the same
+  answer for deleted tickets and ones the bot can no longer see, so the message
+  says it may have been deleted. The bot only says this when Jira confirms the
+  ticket isn't there, never because of an error, and then stops watching it.
+
+The bot uses your Jira account, so it can't tell its own changes from yours. It
+skips status changes it made from Slack, so they aren't posted twice. Last-seen
+statuses, update times and threads are kept in `.pulse_state.json` (gitignored),
+so changes made while the bot was off get posted when it starts again.
 
 It uses Slack Socket Mode, so it runs from your laptop with no public server. It
 needs `SLACK_BOT_TOKEN` (xoxb-) and `SLACK_APP_TOKEN` (xapp-) in `.env`. `pipeline.py` doesn't need these.

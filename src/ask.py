@@ -15,7 +15,7 @@ import re
 from datetime import date
 
 import config
-from src import catalog
+from src import catalog, jira
 from src.bigquery_client import run_query
 from src.claude import call_claude, text_of
 from src.metrics import DATASET as METRICS_DATASET, METRIC_TOOL, metric_report
@@ -270,6 +270,46 @@ DRAFT_TICKET_TOOL = {
     "strict": True,
 }
 
+MOVE_TICKET_TOOL = {
+    "name": "move_jira_ticket",
+    "description": (
+        "Ask to move an existing Jira ticket to another status, when the user asks (e.g. 'move PC-3 to Done', "
+        "'mark it in progress'). This does NOT move it: the user confirms with a Move button in Slack. "
+        "If the status isn't possible, the result lists the statuses the ticket can move to."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "key": {"type": "string", "description": "The ticket key, e.g. PC-3. Find it in the conversation."},
+            "status": {"type": "string", "description": "The status to move it to, as the user said it, e.g. Done."},
+        },
+        "required": ["key", "status"],
+        "additionalProperties": False,
+    },
+    "strict": True,
+}
+TICKET_KEY = re.compile(r"[A-Z][A-Z0-9_]*-\d+")
+
+
+def _prepare_move(tool_input):
+    """Check a requested status change. Returns (result for Claude, move or None)."""
+    key, wanted = tool_input["key"].strip().upper(), tool_input["status"].strip()
+    if not TICKET_KEY.fullmatch(key) or key.split("-")[0] != config.JIRA_PROJECT_KEY:
+        return {"error": f"I can only move tickets in the {config.JIRA_PROJECT_KEY} project, like {config.JIRA_PROJECT_KEY}-1."}, None
+    issue = jira.get_issue(key)
+    if issue is None:
+        return {"error": f"{key} wasn't found in Jira. It may have been deleted, or the bot may no longer have access."}, None
+    current = issue["fields"]["status"]["name"]
+    if current.casefold() == wanted.casefold():
+        return {"error": f"{key} is already in {current}."}, None
+    match = jira.find_status(key, wanted)
+    if match is None:
+        return {"error": f"{key} is in {current} and can't move to {wanted!r}.",
+                "statuses_it_can_move_to": list(jira.status_options(key))}, None
+    move = {"key": key, "summary": issue["fields"]["summary"], "from": current, "to": match[0]}
+    return {"status": f"Confirmation to move {key} from {current} to {match[0]} shown with Move/Cancel buttons."}, move
+
+
 # Successful queries in each Slack thread: [{"sql", "result"}]. Follow-up questions
 # and Jira tickets use these. They're kept in memory, so a restart clears them.
 THREAD_LOG = {}
@@ -321,6 +361,15 @@ def _run_tool(name, tool_input, session):
         print(f"[ask] drafted ticket: {tool_input.get('summary')}")
         session["draft"] = {"summary": tool_input["summary"], "description": tool_input["description"]}
         return json.dumps({"status": "Draft shown to the user with Create/Cancel buttons."}), False
+    if name == "move_jira_ticket" and config.has_jira():
+        print(f"[ask] requested move: {tool_input.get('key')} -> {tool_input.get('status')}")
+        try:
+            result, move = _prepare_move(tool_input)
+        except Exception as e:  # e.g. Jira unreachable
+            return json.dumps({"error": str(e)[:500]}), True
+        if move:
+            session["move"] = move
+        return json.dumps(result), move is None
     if name in _report_tools():
         print(f"[ask] running report {name}({tool_input})")
         try:
@@ -336,11 +385,12 @@ def answer_question(question, context="", thread_key=None, on_refined=None):
     If the question is made more specific first, on_refined(text) is called with
     the new version. It isn't included in the answer.
 
-    Returns (answer_text, draft) where draft is None or a ticket the user can
-    approve: {"summary", "description", "sql"}.
+    Returns (answer_text, actions). actions lists what the user can approve with
+    buttons: {"kind": "ticket", "summary", "description", "sql"} for a new Jira
+    ticket, and {"kind": "move", "key", "summary", "from", "to"} for a status change.
     """
     log = THREAD_LOG.setdefault(thread_key, []) if thread_key else []
-    session = {"log": log, "draft": None}
+    session = {"log": log, "draft": None, "move": None}
     refined = refine_question(question, context)
     if refined:
         print(f"[ask] understood as: {refined}")
@@ -362,18 +412,23 @@ def answer_question(question, context="", thread_key=None, on_refined=None):
         tools.append(METRIC_TOOL)
     system = _get_system_prompt()
     if config.has_jira():
-        tools.append(DRAFT_TICKET_TOOL)
+        tools += [DRAFT_TICKET_TOOL, MOVE_TICKET_TOOL]
         system += (
             "\n\nTickets: if the user asks to open/file/create a ticket, call draft_jira_ticket based on "
             "the conversation (run queries first if you need numbers). Then reply in one line that the "
             "draft is below for review. Don't claim the ticket was created."
+            "\nIf the user asks to move a ticket or change its status, call move_jira_ticket. If it works, reply in "
+            "one line that a confirmation is below. Don't claim it was moved. If it fails, say why and list the "
+            "statuses it can move to, if given. You can't delete tickets: say that a person can delete it in Jira."
         )
 
     def _result(text):
-        draft = session["draft"]
-        if draft:
-            draft = {**draft, "sql": [q["sql"] for q in log[-MAX_TICKET_QUERIES:]]}  # the latest queries are the evidence
-        return text, draft
+        actions = []
+        if session["draft"]:  # the latest queries are the evidence
+            actions.append({"kind": "ticket", **session["draft"], "sql": [q["sql"] for q in log[-MAX_TICKET_QUERIES:]]})
+        if session["move"]:
+            actions.append({"kind": "move", **session["move"]})
+        return text, actions
 
     for _ in range(MAX_TOOL_ROUNDS):
         body = call_claude(system, messages, tools=tools, effort="medium", max_tokens=8000)
@@ -381,7 +436,7 @@ def answer_question(question, context="", thread_key=None, on_refined=None):
         messages.append({"role": "assistant", "content": body["content"]})
 
         if body["stop_reason"] == "max_tokens":  # its last tool call could be incomplete, so don't run it
-            session["draft"] = None
+            session["draft"] = session["move"] = None
             warning = ":warning: This answer was cut off, so it may be incomplete. Try a narrower question."
             return _result(f"{text_of(body)}\n\n{warning}".strip())
         if body["stop_reason"] != "tool_use":
