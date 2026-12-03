@@ -89,7 +89,8 @@ delete tickets.
 from:
 - status changes (To Do → In Progress → Done)
 - new or edited comments (author and the start of the text) and other field
-  changes (who changed which field)
+  changes (who changed which field). Restricted comments (limited to a role or
+  group, or internal notes) are mentioned without their text.
 - "I can't find PC-3 in Jira anymore" if a ticket disappears. Jira gives the same
   answer for deleted tickets and ones the bot can no longer see, so the message
   says it may have been deleted. The bot only says this when Jira confirms the

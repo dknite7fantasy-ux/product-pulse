@@ -177,6 +177,9 @@ def updates_since(key, since):
     """What changed after `since` (a Jira time), apart from status.
 
     Returns {"comments": [(who, "new" or "edited", text)], "fields": [(who, [field names])]}.
+    text is None for a restricted comment (limited to a role or group, or an
+    internal Jira Service Management note), so it's never copied into Slack,
+    where more people may see it.
     """
     since = _when(since)
     comments = []
@@ -187,7 +190,9 @@ def updates_since(key, since):
             kind = "edited"
         else:
             continue
-        comments.append((comment["author"]["displayName"], kind, _plain_text(comment["body"]).strip()))
+        restricted = bool(comment.get("visibility")) or comment.get("jsdPublic") is False
+        text = None if restricted else _plain_text(comment["body"]).strip()
+        comments.append((comment["author"]["displayName"], kind, text))
     comments.reverse()  # oldest first
 
     fields = []

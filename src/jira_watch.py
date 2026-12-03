@@ -5,7 +5,8 @@ compares each status to the last one it saw. On a change, it replies in the
 original thread, which it finds from the Slack link inside the ticket.
 
 It also posts new or edited comments and other field changes (who changed
-what), found by watching each ticket's last-updated time.
+what), found by watching each ticket's last-updated time. Restricted comments
+are mentioned without their text.
 
 If a ticket it was watching disappears, it asks Jira for that ticket directly.
 Only when Jira says it doesn't exist does the bot post that it can't find the
@@ -81,10 +82,14 @@ def _update_message(key, updates):
     """One message for new comments and field changes, or None if there are none."""
     lines = []
     for who, kind, text in updates["comments"]:
+        action = "commented" if kind == "new" else "edited a comment"
+        if text is None:  # restricted in Jira: say it exists, never show it
+            lines.append(f"• *{_slack_escape(who)}* {action} (restricted in Jira, so not shown here)")
+            continue
         text = _slack_escape(" ".join(text.split()))
         if len(text) > 300:
             text = text[:300] + "…"
-        lines.append(f"• *{_slack_escape(who)}* {'commented' if kind == 'new' else 'edited a comment'}: “{text}”")
+        lines.append(f"• *{_slack_escape(who)}* {action}: “{text}”")
     for who, names in updates["fields"]:
         lines.append(f"• *{_slack_escape(who)}* changed {_slack_escape(', '.join(names))}")
     if not lines:
